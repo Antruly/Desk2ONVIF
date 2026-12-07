@@ -247,15 +247,23 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
     // 用 libx264 重开一次。这也是"打不开不该让摄像机上不了线"的一部分。
     // 只有在硬编上才回退；libx264 自己打不开就是真的打不开。
     if (wants_hw) {
-      D2O_WARN("硬件编码器 %s 打不开（%s）—— 回退 libx264。", cfg_.encoder.c_str(),
-               av_error(ret).c_str());
+      std::string const hw_name = codec_name_;   // close() 会重置，先存一份
+      std::string const why = av_error(ret);
+      D2O_WARN("硬件编码器 %s（%s）打不开：%s —— 回退 libx264。",
+               cfg_.encoder.c_str(), hw_name.c_str(), why.c_str());
       close();
       EncoderConfig soft = cfg_;
       soft.encoder = "libx264";
-      if (open(soft, err)) return true;
+      if (open(soft, err)) {
+        // **递归那次 open 自己会把 fell_back_ 清成 false**（它开头就 close()）。
+        // 回退这件事只在这里知道，必须在这里补记 —— 否则 `fell_back_to_software()`
+        // 会说"没有回退"，而日志里明明有一条 WARN。这正是"读数自相矛盾"那一类。
+        fell_back_ = true;
+        return true;
+      }
       // 软编也打不开：把两次的错误合成一句，别让调用方只看到第二次的。
-      err = "硬件编码器 " + cfg_.encoder + " 打不开（" +
-            std::string(codec_name_) + "），回退 libx264 也失败：" + err;
+      err = "硬件编码器 " + cfg_.encoder + "（" + hw_name + "）打不开：" + why +
+            "；回退 libx264 也失败：" + err;
       return false;
     }
     err = "avcodec_open2 失败：" + av_error(ret);
