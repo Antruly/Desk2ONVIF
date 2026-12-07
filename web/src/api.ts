@@ -301,8 +301,10 @@ export function restartService(): Promise<ApiResult<LifecycleResult>> {
  * 是给人看的，服务端不信"我点了确认"。
  *
  * 一条必须写进确认框的诚实边界：**恢复的是配置文件**。命令行上带的参数
- * （端口、口令等）重启后照样生效，因为重启用的是同一条命令行。安装包里
- * 恰好回到 8080 / admin，那是"命令行与默认值一致"，不是"恢复出厂改了端口"。
+ * （端口、口令等）重启后照样生效，因为重启用的是同一条命令行。但 `start.ps1`
+ * 只在调用方显式传了 `-HttpPort` / `-RtspPort` 时才把端口放上命令行（issue #2），
+ * 所以通过 `start.bat` 正常启动时，恢复出厂之后端口回到的是内置默认值 ——
+ * 那是配置文件被删了，不是"命令行把端口改了回去"。
  */
 export function factoryReset(): Promise<ApiResult<LifecycleResult>> {
   return postJson<LifecycleResult>('/api/factory-reset', { confirm: FACTORY_RESET_CONFIRM })

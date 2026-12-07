@@ -245,8 +245,129 @@ try {
 Stop-Desk2Onvif
 Wait-PortFree @($RtspPort, $HttpPort)
 
-# --- [6] 清理：删目录就是唯一的"卸载" -----------------------------------
-Section "[6] 清理"
+# --- [6] 绿色版**不带** -HttpPort 再起一次：配置文件说了算（issue #2）----
+#
+# 【这一段怎么跑才算真的验到】三件事缺一不可：
+#   1. 端口 MUST 与 [5] 段不同。同号的话"命令行传的"和"配置里的"是同一个数，
+#      分不出谁赢了 —— 这正是 issue #2 一开始难定位的原因。
+#   2. 配置从**磁盘**读。exe 的启动回写（main.cpp 的"配置已固化"那一段）只在
+#      "命令行覆盖改变了值"时才落盘，所以旧行为下会看到 web.port 变成 8080，
+#      新行为下它保持原样。
+#   3. 否定判据要在**进程活着的时候**量 8080 —— 停机之后量，端口早就释放了，
+#      断言恒真。
+Section "[6] 绿色版不带端口参数：配置文件的端口生效（issue #2）"
+$cfgPort = $HttpPort + 1
+
+# 起点是一份**干净的** exe 旁配置：删掉 [5] 段留下的那份，让 exe 按出厂默认
+# 重建。不删的话，[5] 段里 `-RtspPort/-HttpPort` 已经被固化成
+# ($HttpPort, $RtspPort)，我们只改 web.port 一个字段，其余几十个字段全是上一次
+# 的，后面"配置是否被改写"这类判断会掺进不相关的差异。
+if (Test-Path -LiteralPath $portableCfg) {
+    Remove-Item -LiteralPath $portableCfg -Force
+}
+Check (-not (Test-Path -LiteralPath $portableCfg)) '起点：删掉 exe 旁的 config.json（让 exe 重建默认配置）'
+# [5] 段的进程在 finally 里已经被 Stop-Desk2Onvif + Wait-PortFree 收掉了，
+# 这里再确认一次，免得带一身端口占用进入这一段。
+Stop-Desk2Onvif
+Wait-PortFree @($RtspPort, $HttpPort)
+
+# 第 1 轮：**空跑**，只为了让 exe 生成一份默认配置。固定 3 秒后收掉 ——
+# 不在这里等端口：这一轮不验任何端口行为，等它只会让这一段在"默认端口恰好被
+# 占用"的机器上挂住 15 秒并给出一条与 issue #2 无关的红。
+$app2Out = Join-Path $env:TEMP 'd2o-portable2.out'
+$app2Err = Join-Path $env:TEMP 'd2o-portable2.err'
+$psArgsSeed = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $stage 'start.ps1') + '" -Portable'
+$appSeed = Start-Detached 'powershell.exe' $psArgsSeed $env:TEMP $app2Out $app2Err
+try {
+    Start-Sleep -Seconds 3
+} finally {
+    Stop-Desk2Onvif
+    try { & taskkill.exe /F /T /PID $appSeed.Process.Id 2>&1 | Out-Null } catch {}
+    Remove-Item -LiteralPath $appSeed.CmdFile -Force -ErrorAction SilentlyContinue
+}
+Wait-PortFree @($RtspPort, $HttpPort, 8080, $cfgPort)
+
+if (-not (Test-Path -LiteralPath $portableCfg)) {
+    Check $false '第 1 轮跑完，exe 旁的 config.json 出现了' `
+          '没有它后面就没有"配置文件"可测。下面的启动输出是那一轮的全部痕迹。'
+    Show (Get-Content -LiteralPath $app2Err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) 20
+    Show (Get-Content -LiteralPath $app2Out -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) 20
+} else {
+    # 第 2 轮：把端口改成 $cfgPort，**只改这一个字段**（其余保持默认）。
+    $cfgPortOk = $false
+    try {
+        $cfgJson = Get-Content -LiteralPath $portableCfg -Raw -Encoding UTF8 | ConvertFrom-Json
+        $cfgJson.web.port = $cfgPort
+        # 监听地址同时改成仅本机：和端口是**同一条断链**（旧脚本无条件传
+        # 0.0.0.0 会把它踩掉），一并在同一次启动里验 —— 两者的失效方式一样。
+        $cfgJson.web.host = '127.0.0.1'
+        $cfgJson | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $portableCfg -Encoding UTF8
+        $cfgPortOk = ([int](Get-Content -LiteralPath $portableCfg -Raw -Encoding UTF8 |
+                            ConvertFrom-Json).web.port -eq $cfgPort)
+        Check $cfgPortOk "配置里改写 web.port = $cfgPort（这次不传 -HttpPort）"
+    } catch {
+        Check $false '改写 exe 旁的 config.json' "异常：$($_.Exception.Message)"
+    }
+
+    if ($cfgPortOk) {
+        Check (-not (Test-PortBusy $cfgPort)) "端口 $cfgPort 空闲（这一段要用它）"
+        $busy8080Before = Test-PortBusy 8080
+        # **不传** -HttpPort / -LocalOnly —— 这正是 start.bat 在用户没加参数时的形状。
+        $psArgs2 = '-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $stage 'start.ps1') + '" -Portable'
+        $app2 = Start-Detached 'powershell.exe' $psArgs2 $env:TEMP $app2Out $app2Err
+        try {
+            $up2 = Wait-Backend $cfgPort
+            Check $up2 "后端在**配置里的**端口 http://127.0.0.1:$cfgPort 起来了" `
+                  'start.ps1 没传 -HttpPort 时应当让 config.json 的 web.port 生效。' +
+                  '没起来说明它仍然把默认端口传给了 exe（issue #2）。'
+            if (-not $up2) {
+                Show (Get-Content -LiteralPath $app2Err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) 20
+                Show (Get-Content -LiteralPath $app2Out -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) 20
+            }
+
+            # 否定判据：进程还活着时 8080 上不该有东西。只在 8080 起之前确实
+            # 空着时才判 —— 本来就占着的话分不出应答的是谁。
+            if ($busy8080Before) {
+                Write-Host '  （8080 事先就被别的程序占着 —— 这条无法区分"是谁"，跳过）' -ForegroundColor DarkGray
+            } else {
+                $up8080 = Test-PortBusy 8080
+                Check (-not $up8080) '8080 上没有服务在监听（配置里的端口没有被命令行默认值替代）' `
+                      '8080 有应答说明 exe 监听的是 8080 —— start.ps1 仍然把默认端口传给了它。'
+            }
+
+            # 判据 (b)：启动回写没有把配置里的端口改回去。要读**磁盘上**那份，
+            # 不是内存里的 cfg —— 后者是这一趟跑出来的，不是"下次会读到什么"。
+            $after = $null
+            try {
+                $after = [int](Get-Content -LiteralPath $portableCfg -Raw -Encoding UTF8 |
+                               ConvertFrom-Json).web.port
+            } catch {}
+            Check ($after -eq $cfgPort) `
+                  "跑完之后配置里的 web.port 仍是 $cfgPort（实际 $after）" `
+                  '变成别的值说明启动回写把命令行覆盖写进了配置文件 —— 那正是"改完下次又变回去"。'
+
+            # 同一段验监听地址：网页上选"仅本机"存盘后，启动器不该把它改回 0.0.0.0。
+            $hostAfter = $null
+            try {
+                $hostAfter = [string](Get-Content -LiteralPath $portableCfg -Raw -Encoding UTF8 |
+                                      ConvertFrom-Json).web.host
+            } catch {}
+            Check ($hostAfter -ceq '127.0.0.1') `
+                  "跑完之后配置里的 web.host 仍是 127.0.0.1（实际 $hostAfter）" `
+                  '旧脚本无条件传 --http-host 0.0.0.0，会把"仅本机"改回对局域网开放。'
+        } finally {
+            Stop-Desk2Onvif
+            try { & taskkill.exe /F /T /PID $app2.Process.Id 2>&1 | Out-Null } catch {}
+            Remove-Item -LiteralPath $app2.CmdFile -Force -ErrorAction SilentlyContinue
+        }
+        Stop-Desk2Onvif
+        Wait-PortFree @($RtspPort, $HttpPort, $cfgPort)
+    }
+}
+
+# --- [7] 清理：删目录就是唯一的"卸载" -----------------------------------
+Section "[7] 清理"
 if ($Keep) {
     Write-Host ("  （-Keep：留着 $ExtractDir）") -ForegroundColor Yellow
 } else {

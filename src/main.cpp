@@ -1440,9 +1440,10 @@ int restart_process(RunForm form, std::wstring const& raw_cmdline) {
 ///
 /// 不做的事，写在这里免得下次有人以为漏了：不碰 `%APPDATA%` 里用户自己那份
 /// 配置，不碰防火墙规则，不碰 `Temp\`，**也不碰命令行参数** —— 重启用的是同一条
-/// 命令行（`packaging\start.ps1` 传的是 `--http-port 8080 --rtsp-port 554`，
-/// 正好等于默认值，所以看起来确实回到了 8080；但那是"命令行与默认值恰好一致"，
-/// 不是"恢复出厂改了端口"）。
+/// 命令行。`packaging\start.ps1` 只在调用方**显式**给了 `-HttpPort` / `-RtspPort`
+/// 时才把端口放上命令行（issue #2 之前是无条件的，于是每次启动都把配置文件里
+/// 的端口改回 8080）；正常启动时命令行上没有端口，端口来自配置文件本身，
+/// 所以"恢复出厂之后端口是哪来的"这个问题只有一个答案。
 void factory_reset_files(std::string const& config_path, d2o::DeviceState& device_state,
                          d2o::AuditLog* audit, d2o::AuditWho const& who) {
   std::error_code ec;
