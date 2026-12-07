@@ -214,6 +214,37 @@ SDP 里的 `sprop-parameter-sets` 全都在创建时就把宽高写死了，中�
 > `avcodec-63.dll` 的**导出表里出现 0 次**，所以 FFmpeg 也没有别的路可以把它
 > 递下去。顺带一提，这个问题不是"懒得做"，是**在这条链路上无解**。
 
+## 硬件编码：为什么 `auto` 是软编
+
+`capture.encoder` 六个取值：`auto` / `libx264` / `nvenc` / `qsv` / `amf` / `mf`。
+
+`auto` **等于 libx264**，这是刻意的。硬编和软编的失败方式不对称：
+
+- libx264 在每个平台上都真的存在（随包的 FFmpeg 构建带 `--enable-libx264`，
+  `--selfcheck` 会当场验它）；
+- 硬编**注册了但打不开**是常态 —— 没有对应显卡、驱动太旧、NVENC 会话数被
+  别的程序占满、笔记本的核显被禁用。而打开的失败点在采集管线深处，
+  用户看到的是"设备加上了、就是没有画面"，日志里只是一句 `avcodec_open2`
+  的错误码。
+
+所以「自动」的语义是"默认走一定能开的那条路"。明确选了硬编之后，失败**不致命**：
+`avcodec_find_encoder_by_name` 找不到、或 `avcodec_open2` 失败，都回退 libx264
+并 `D2O_WARN`（`X264Encoder::fell_back_to_software()` 记录这件事）。一个打不开的
+编码器不该让整台摄像机上不了线。
+
+**几个硬编特有的坑，都已经处理：**
+
+| 坑 | 处理 |
+|---|---|
+| `preset` / `tune` / `x264-params` 是 x264 私有 AVOption，硬编的同名 key 语义不同或不存在 | 只在 `libx264` 上设置；`profile` 三家都认，保留 |
+| qsv / mf 只吃 NV12，给 yuv420p 直接 open 失败 | `pick_pix_fmt()` 按 `avcodec_get_supported_config` 挑：NV12 优先，其次 YUV420P |
+| FFmpeg 7 移除了 `AVCodec::pix_fmts` | 用 `avcodec_get_supported_config(…, AV_CODEC_CONFIG_PIX_FORMAT, …)`；`out_configs == nullptr` = 什么都支持，退回 YUV420P |
+| `slices=1` 那条 Live555 约束是 x264 的（见上面「一帧一个 slice」那段），硬编不需要 | `thread_type` / `x264-params` 只在 x264 上设 |
+
+**没做的**：按通道单独选编码器。`capture.encoder` 只对通道 1 的顶层 `capture`
+生效，通道 2 起的 `channels.items[]` 目前没有这个字段 —— 所以 Web 上那个下拉
+只出现在通道 1 的详情页。
+
 ## 网页控制台：左边一栏，按「能不能改」分组
 
 外壳是「左侧栏 + 工作区」：侧栏可以折叠（按钮在左上角，状态记在

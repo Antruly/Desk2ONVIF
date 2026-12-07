@@ -438,6 +438,69 @@ void test_tier_expand() {
 }
 
 // ---------------------------------------------------------------------------
+// [2c] 编码后端 capture.encoder（issue #1）
+// ---------------------------------------------------------------------------
+//
+// 三条判据，各自对应一类真实故障：
+//   · 缺键 = auto（老配置不因加了这个字段而在第一次启动时报"配置变了"）
+//   · 打错的名字**要说出话**再改成 auto（安静地当 auto 的话，用户以为开了
+//     GPU、实际在吃 CPU —— 而那是"改了没反应"最难查的一种）
+//   · 值与落盘文本往返一致（`diff_config` 走的就是这份文本，少一个键就会
+//     让每次保存都报 `capture.encoder` 需要重启）
+void test_encoder() {
+  std::printf("\n[2c] 编码后端 capture.encoder\n");
+
+  {
+    AppConfig c;
+    std::string err;
+    check(config_from_json("{\"capture\":{\"fps\":25}}", c, err) &&
+              c.capture.encoder == "auto",
+          "缺 capture.encoder 时默认 auto", "报错：" + err);
+    std::vector<std::string> notes;
+    validate_config(c, notes);
+    check(!says(notes, "encoder"),
+          "缺键不产生 note（老配置升级不该冒出一条）", "实际：" + join(notes));
+  }
+
+  {
+    AppConfig c;
+    c.capture.encoder = "nvenc";
+    Once o = cycle(c);
+    check(o.parsed, "encoder=nvenc 能落盘并读回", "报错：" + o.err);
+    if (o.parsed) {
+      check(o.cfg.capture.encoder == "nvenc",
+            "读回来仍是 nvenc（实际 " + o.cfg.capture.encoder + "）");
+      check(o.text.find("\"encoder\": \"nvenc\"") != std::string::npos,
+            "落盘文本里带着 encoder=nvenc");
+      check(o.text_again == o.text, "往返幂等：文本逐字节相同");
+    }
+  }
+
+  {
+    AppConfig c;
+    c.capture.encoder = "nvidia";   // 打错的名字（真实写法是 nvenc）
+    std::vector<std::string> notes;
+    validate_config(c, notes);
+    check(c.capture.encoder == "auto",
+          "不认识的后端名被改成 auto（实际 " + c.capture.encoder + "）");
+    check(says(notes, "capture.encoder") && says(notes, "nvidia"),
+          "而且有一条 note 点名了这个值", "实际：" + join(notes));
+  }
+
+  {
+    // 六个认识的名字一个都不该被改。
+    for (std::string const n : {"auto", "libx264", "nvenc", "qsv", "amf", "mf"}) {
+      AppConfig c;
+      c.capture.encoder = n;
+      std::vector<std::string> notes;
+      validate_config(c, notes);
+      check(c.capture.encoder == n && !says(notes, "capture.encoder"),
+            "认识的 " + n + " 原样保留", "实际：" + join(notes));
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // [4] 默认值：名字与路径按**序号**补
 // ---------------------------------------------------------------------------
 void test_defaults() {
@@ -938,6 +1001,7 @@ int main() {
   test_absent_when_empty();
   test_roundtrip();
   test_capture_source();
+  test_encoder();
   test_tier_expand();
   test_defaults();
   test_dedup();

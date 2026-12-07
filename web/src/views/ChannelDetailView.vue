@@ -108,6 +108,9 @@ interface Form {
   latency: string
   gop_seconds: number
   threads: number
+  /** 编码后端。**只有通道 1（顶层 capture.encoder）有这一项** ——
+   *  通道 2 起的 `channels.items[]` 还没加这个字段。 */
+  encoder: string
   sub_enabled: boolean
   sub_height: number
   sub_bitrate_kbps: number
@@ -162,6 +165,7 @@ const form = reactive<Form>({
   latency: 'balanced',
   gop_seconds: 2,
   threads: 3,
+  encoder: 'auto',
   sub_enabled: true,
   sub_height: 360,
   sub_bitrate_kbps: 512,
@@ -185,6 +189,7 @@ function syncFromConfig() {
     form.latency = c.capture.latency
     form.gop_seconds = c.capture.gop_seconds
     form.threads = c.capture.threads
+    form.encoder = c.capture.encoder ?? 'auto'
     form.sub_enabled = c.rtsp.sub_enabled
     form.sub_height = c.rtsp.sub_height
     form.sub_bitrate_kbps = c.rtsp.sub_bitrate_kbps
@@ -243,6 +248,7 @@ function buildPatch(): Record<string, unknown> {
         latency: form.latency,
         gop_seconds: form.gop_seconds,
         threads: form.threads,
+        encoder: form.encoder,
       },
       rtsp: {
         sub_enabled: form.sub_enabled,
@@ -625,6 +631,26 @@ async function openLive() {
           </button>
         </div>
         <p v-if="form.quality === 'custom'" class="hint">当前是自定义参数（手动改过具体值）。</p>
+
+        <div v-if="isLocal" class="field-row">
+          <label class="field grow">
+            <span>编码器</span>
+            <select v-model="form.encoder" @change="touch(true)">
+              <option value="auto">自动（软件编码 libx264）</option>
+              <option value="libx264">libx264（软件编码，CPU）</option>
+              <option value="nvenc">NVIDIA NVENC</option>
+              <option value="qsv">Intel Quick Sync（QSV）</option>
+              <option value="amf">AMD AMF</option>
+              <option value="mf">Windows Media Foundation</option>
+            </select>
+          </label>
+        </div>
+        <p v-if="isLocal" class="hint">
+          改编码器要重开管线。硬件编码只在真有对应显卡和驱动时才成功 ——
+          打不开会自动回退 libx264，并在日志里说明。上机前先用
+          <code>desk2onvif --selfcheck</code> 看这台机器有哪些。
+          <strong>通道 2 起暂不支持单独选编码器。</strong>
+        </p>
 
         <div class="field-row">
           <label class="field">

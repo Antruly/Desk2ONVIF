@@ -10,6 +10,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <cstring>
 #include <thread>
 
 namespace d2o {
@@ -23,6 +24,57 @@ std::string av_error(int err) {
     return fmt("错误码 %d", err);
   }
   return std::string(buf) + fmt("（%d）", err);
+}
+
+}  // namespace
+
+char const* codec_name_for_encoder(std::string const& encoder) {
+  if (encoder == "nvenc") return "h264_nvenc";
+  if (encoder == "qsv")   return "h264_qsv";
+  if (encoder == "amf")   return "h264_amf";
+  if (encoder == "mf")    return "h264_mf";
+  // `auto` / `libx264` / 任何写错的名字都落到软编。写错的名字由
+  // validate_config 当场报出来并改成 auto，所以这里落到 libx264 是兜底而不是
+  // 静默吞错。
+  return "libx264";
+}
+
+namespace {
+
+/// 是不是 x264 系（只有它对 preset/tune/profile/x264-params 这几个 AVOption 感冒）。
+bool is_x264_codec(char const* name) { return std::strcmp(name, "libx264") == 0; }
+
+/// 按编码器支持的像素格式挑一个给 swscale 用。
+///
+/// **必须挑，不能一律 yuv420p**：qsv / mf 只吃 NV12，给 yuv420p 会 open 失败。
+/// 优先级：NV12（三个硬编里 qsv/mf 都要它，nvenc/amf 也收）→ YUV420P → 编码器
+/// 报的第一个 8-bit 4:2:0 格式。都挑不出来就返回 YUV420P，让 avcodec_open2 用
+/// 它自己的话拒绝 —— 那句错误比这里猜一个更可信。
+AVPixelFormat pick_pix_fmt(AVCodec const* codec) {
+  // FFmpeg 7 起 `AVCodec::pix_fmts` 被移除，改由 `avcodec_get_supported_config`
+  // 查询。`out_configs == nullptr` 表示"什么都支持"（x264 就是这样），那种情况
+  // 用 YUV420P —— 它最通用，也是 x264 的原生输入。
+  void const* cfgs = nullptr;
+  if (avcodec_get_supported_config(nullptr, codec, AV_CODEC_CONFIG_PIX_FORMAT, 0,
+                                   &cfgs, nullptr) < 0 ||
+      cfgs == nullptr) {
+    return AV_PIX_FMT_YUV420P;
+  }
+  AVPixelFormat const* fmts = static_cast<AVPixelFormat const*>(cfgs);
+  bool has_nv12 = false;
+  bool has_yuv420p = false;
+  for (int i = 0; fmts[i] != AV_PIX_FMT_NONE; ++i) {
+    if (fmts[i] == AV_PIX_FMT_NV12) has_nv12 = true;
+    if (fmts[i] == AV_PIX_FMT_YUV420P) has_yuv420p = true;
+  }
+  if (has_nv12) return AV_PIX_FMT_NV12;
+  if (has_yuv420p) return AV_PIX_FMT_YUV420P;
+  // 最后一个兜底：取它列的第一个非硬件格式。
+  for (int i = 0; fmts[i] != AV_PIX_FMT_NONE; ++i) {
+    AVPixFmtDescriptor const* d = av_pix_fmt_desc_get(fmts[i]);
+    if (d != nullptr && (d->flags & AV_PIX_FMT_FLAG_HWACCEL) == 0) return fmts[i];
+  }
+  return AV_PIX_FMT_YUV420P;
 }
 
 }  // namespace
@@ -50,6 +102,7 @@ void X264Encoder::close() {
   sws_w_ = sws_h_ = 0;
   src_w_ = src_h_ = 0;
   have_converted_ = false;
+  fell_back_ = false;
   packets_out_ = bytes_out_ = keyframes_out_ = 0;
 }
 
@@ -68,12 +121,32 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
     return false;
   }
 
-  AVCodec const* codec = avcodec_find_encoder_by_name("libx264");
+  // --- 选后端的顺序：先按配置找，找不到就回退 libx264 ---------------------
+  //
+  // `auto` 直接就是 libx264（见头文件「硬件编码」那段：硬编注册了但打不开是
+  // 常态，自动选它等于把"没有画面"作为默认）。显式要了硬编却找不到时**回退**
+  // 而不是失败 —— 一个打不开的编码器不该让整台摄像机上不了线。回退要**说出来**：
+  // 用户以为自己开了 GPU 编码、实际在吃 CPU，这件事必须留痕。
+  char const* wanted_codec = codec_name_for_encoder(cfg_.encoder);
+  AVCodec const* codec = avcodec_find_encoder_by_name(wanted_codec);
+  bool const wants_hw = std::strcmp(wanted_codec, "libx264") != 0;
+  if (!codec && wants_hw) {
+    D2O_WARN("找不到硬件编码器 %s（%s）—— 回退 libx264。"
+             "这台机器的 FFmpeg 构建里没有它，或者显卡/驱动不支持。",
+             cfg_.encoder.c_str(), wanted_codec);
+    wanted_codec = "libx264";
+    codec = avcodec_find_encoder_by_name(wanted_codec);
+  }
   if (!codec) {
     err = "找不到 libx264 编码器 —— 需要带 libx264 的 FFmpeg 构建"
           "（gyan.dev 的 full_build；essentials 包不含）";
     return false;
   }
+  bool const using_x264 = is_x264_codec(wanted_codec);
+  codec_name_ = wanted_codec;
+  // 回退 = 配置要了硬编，但实际打开的是 libx264。三种回退路径（找不到编解码器、
+  // avcodec_open2 失败、以及下面递归重开）最终都落在这里，所以在这里判一次。
+  fell_back_ = wants_hw && using_x264;
 
   ctx_ = avcodec_alloc_context3(codec);
   if (!ctx_) {
@@ -83,7 +156,8 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
 
   ctx_->width = cfg_.width;
   ctx_->height = cfg_.height;
-  ctx_->pix_fmt = AV_PIX_FMT_YUV420P;
+  // 像素格式按编码器挑（qsv / mf 只吃 NV12）。swscale 那边的目标格式跟着它走。
+  ctx_->pix_fmt = pick_pix_fmt(codec);
   ctx_->time_base = AVRational{1, cfg_.fps};
   ctx_->framerate = AVRational{cfg_.fps, 1};
   ctx_->gop_size = cfg_.gop_size();
@@ -116,8 +190,13 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
   ctx_->thread_count = std::max(1, cores > 0 ? std::min(wanted, cores) : wanted);
 
   // preset / tune / profile 是 libx264 私有的 AVOption，只能这样设。
-  av_opt_set(ctx_->priv_data, "preset", cfg_.preset.c_str(), 0);
-  av_opt_set(ctx_->priv_data, "tune", cfg_.tune.c_str(), 0);
+  // **硬编没有这几个选项**（他们的私有选项是 rc=、preset=p1 之类，名字和取值
+  // 都不一样），对它们设这几个 key 只会静默失败 —— 所以按后端分家。
+  if (using_x264) {
+    av_opt_set(ctx_->priv_data, "preset", cfg_.preset.c_str(), 0);
+    av_opt_set(ctx_->priv_data, "tune", cfg_.tune.c_str(), 0);
+  }
+  // `profile` 三家都认（取值同为 baseline/main/high），保留给所有后端。
   av_opt_set(ctx_->priv_data, "profile", cfg_.profile.c_str(), 0);
 
   // ultrafast 把 CABAC、8x8dct、weightp 全关了，编出来的码流满足不了 Main，
@@ -126,8 +205,8 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
   //
   // 这对 NVR 兼容性反而是最好的（Baseline 是覆盖面最广的一档），但它确实是
   // "选项被无声忽略"，所以这里说一句，免得后面有人对着 --profile high 查半天。
-  if (cfg_.preset == "ultrafast" && cfg_.profile != "baseline" &&
-      cfg_.profile != "constrained_baseline") {
+  if (using_x264 && cfg_.preset == "ultrafast" &&
+      cfg_.profile != "baseline" && cfg_.profile != "constrained_baseline") {
     D2O_INFO("注意：ultrafast preset 关掉了 CABAC/8x8dct/weightp，实际档位会是 "
              "Constrained Baseline（对 NVR 兼容性最好）。"
              "要 main/high 请用 --preset veryfast 起步");
@@ -154,11 +233,39 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
   //   1. thread_type 只留 FF_THREAD_FRAME —— 从 ffmpeg 这一侧不让它要求切片线程；
   //   2. x264-params 里显式 `sliced-threads=0` —— 从 x264 这一侧再关一次。
   // 帧级多线程仍然有效（x264 会同时编多帧），编码吞吐不受影响。
-  ctx_->thread_type = FF_THREAD_FRAME;
-  av_opt_set(ctx_->priv_data, "x264-params", "slices=1:sliced-threads=0", 0);
+  //
+  // 这一段**只对 x264 成立**：`thread_type` 和 `x264-params` 都是 x264 的语义，
+  // 对 nvenc/qsv 设 thread_type 会被它们的封装忽略（无害），但没必要硬塞。
+  if (using_x264) {
+    ctx_->thread_type = FF_THREAD_FRAME;
+    av_opt_set(ctx_->priv_data, "x264-params", "slices=1:sliced-threads=0", 0);
+  }
 
   int ret = avcodec_open2(ctx_, codec, nullptr);
   if (ret < 0) {
+    // 显式要了硬编而它打不开（驱动版本、会话数上限、输入格式……）：**再退一步**
+    // 用 libx264 重开一次。这也是"打不开不该让摄像机上不了线"的一部分。
+    // 只有在硬编上才回退；libx264 自己打不开就是真的打不开。
+    if (wants_hw) {
+      std::string const hw_name = codec_name_;   // close() 会重置，先存一份
+      std::string const why = av_error(ret);
+      D2O_WARN("硬件编码器 %s（%s）打不开：%s —— 回退 libx264。",
+               cfg_.encoder.c_str(), hw_name.c_str(), why.c_str());
+      close();
+      EncoderConfig soft = cfg_;
+      soft.encoder = "libx264";
+      if (open(soft, err)) {
+        // **递归那次 open 自己会把 fell_back_ 清成 false**（它开头就 close()）。
+        // 回退这件事只在这里知道，必须在这里补记 —— 否则 `fell_back_to_software()`
+        // 会说"没有回退"，而日志里明明有一条 WARN。这正是"读数自相矛盾"那一类。
+        fell_back_ = true;
+        return true;
+      }
+      // 软编也打不开：把两次的错误合成一句，别让调用方只看到第二次的。
+      err = "硬件编码器 " + cfg_.encoder + "（" + hw_name + "）打不开：" + why +
+            "；回退 libx264 也失败：" + err;
+      return false;
+    }
     err = "avcodec_open2 失败：" + av_error(ret);
     close();
     return false;
@@ -198,9 +305,10 @@ bool X264Encoder::open(EncoderConfig const& cfg, std::string& err) {
     return false;
   }
 
-  D2O_INFO("编码器就绪：libx264 %dx%d @%dfps %dkbps gop=%d profile=%s preset=%s",
+  D2O_INFO("编码器就绪：%s %dx%d @%dfps %dkbps gop=%d profile=%s%s", codec_name_,
            cfg_.width, cfg_.height, cfg_.fps, cfg_.bitrate_kbps, ctx_->gop_size,
-           cfg_.profile.c_str(), cfg_.preset.c_str());
+           cfg_.profile.c_str(),
+           using_x264 ? (std::string(" preset=") + cfg_.preset).c_str() : "");
   if (!extradata_.empty()) {
     D2O_DEBUG("extradata（SPS/PPS）%zu 字节", extradata_.size());
   }
@@ -263,7 +371,9 @@ bool X264Encoder::encode(BgraFrame const& src, std::int64_t pts,
                             ctx_->width, ctx_->height, ctx_->pix_fmt,
                             SWS_BILINEAR, nullptr, nullptr, nullptr);
       if (!sws_) {
-        err = "sws_getContext 失败（BGRA → YUV420P）";
+        err = fmt("sws_getContext 失败（BGRA → %s）",
+                  av_get_pix_fmt_name(ctx_->pix_fmt) ? av_get_pix_fmt_name(ctx_->pix_fmt)
+                                                     : "?");
         return false;
       }
       sws_w_ = src.width;
