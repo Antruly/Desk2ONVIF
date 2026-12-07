@@ -4,13 +4,17 @@
 
   从 start.bat 双击进来，或者自己带参数跑：
 
-      .\start.ps1                          # 默认：RTSP 554 + Web 8080 + ONVIF
+      .\start.ps1                          # 配置里的端口（没有配置时 554 / 8080）+ ONVIF
       .\start.ps1 -LocalOnly               # 只监听 127.0.0.1，不对局域网开放
-      .\start.ps1 -RtspPort 8554           # 554 被占时换个端口
+      .\start.ps1 -RtspPort 8554           # 554 被占时换个端口（这一次覆盖配置文件）
       .\start.ps1 -NoOnvif                 # 只推流，不做 ONVIF 设备模拟
       .\start.ps1 -Extra '--fps','60'      # 任何原样透传给 exe 的参数
       .\start.ps1 -Config "$env:ProgramData\Desk2ONVIF\config.json"
                                            # 安装版：用安装器写的那份配置
+
+  **端口和监听地址以配置文件为准。** `-RtspPort` / `-HttpPort` / `-LocalOnly`
+  只在真的传了的时候才覆盖配置文件 —— 不传就让 config.json 说了算，否则网页上
+  改的端口每次启动都被这里的默认值改回去（issue #2）。
 
   这个脚本只做三件事：把路径拼对、把地址打出来、把进程跑起来。
   真正的参数解析在 exe 里（exe --help 是唯一的权威来源）。
@@ -87,26 +91,38 @@ if (-not (Test-Path -LiteralPath $web)) {
 #     用户看到的是"推流时不时连不上"，而不是任何一句能读懂的话。
 #   * 没有日志文件：窗口一关，stderr 跟着消失，出过什么问题一点痕迹都不留。
 # 这两样只属于长驻形态，所以显式声明，而不是让"传了 --rtsp 就算长驻"。
-# --- 端口 / 监听地址：安装版以配置文件为准 ---------------------------------
+# --- 端口 / 监听地址：配置文件是权威，命令行只覆盖显式给出的那几项 --------
 #
-# 绿色版和老的无参数用法：脚本的默认值（554 / 8080 / 0.0.0.0）就是"这次想用
-# 的值"，照旧显式传给 exe。
+# 这一条对所有形态都成立（-Config 安装版、-Portable 绿色版、%APPDATA% 默认），
+# 理由不是"安装版特殊"，而是**覆盖**本身的性质：exe 是命令行优先
+# （`args.value("--http-port", cfg.web.port)`），命令行上一出现端口，配置文件里
+# 的值就永远轮不到；而启动回写还会把覆盖后的值**写回**配置文件 —— 于是用户看到
+# 的是"我在网页上改了端口、重启，它又回到 8080"。issue #2 报的就是这个，绿色版
+# 复现得最明显（老版本 `-not $Config` 的判据只保护了安装版）。
 #
-# 安装版（-Config）：这些值在安装器写的 config.json 里。脚本再传一遍默认值的话，
-# 会把安装时选的端口和"仅本机"悄悄洗掉 —— 而用户看到的现象只是"我装的时候
-# 选了 8554，怎么还是 554"。所以只有调用方**显式**给了 -RtspPort / -HttpPort /
-# -LocalOnly 时才覆盖。判据用 $PSBoundParameters，理由同下面 ONVIF 凭据那段：
-# "没传"和"传了默认值"必须分得开。
+# 所以：只有调用方**显式**给了 -RtspPort / -HttpPort / -LocalOnly 才追加。
+# 判据用 $PSBoundParameters，理由同下面 ONVIF 凭据那段："没传"和"传了默认值"
+# 必须分得开 —— 默认值躺在 param 块里不能算"传了"。
+#
+# `--http` / `--rtsp`（开不开服务）和端口是**两件事**，开关这半边保持原样：
+#
+#   · 绿色版 / %APPDATA% 位置：启动器的语义就是"把服务起起来"，两个开关照旧
+#     无条件给（从 0.1.x 起就是这样，改了会让"双击启动却没网页"）。
+#   · 安装版（-Config）：**不给**，让配置文件里的 `web.enabled` / `rtsp.enabled`
+#     说了算。用户在网页上把 Web 关掉、存盘、再点 start-installed.bat，不该
+#     被启动器强行打开 —— 那正是 main.cpp 里反复说的"一个关不掉的开关"。
+#   · 显式传了 -RtspPort / -HttpPort 时，对应的开关一并给："我想用这个端口"
+#     本身就意味着"这一次要开"。
+#
+# 变的是**端口**：只有显式传了才上命令行（issue #2）。
 $overrideRtspPort = $PSBoundParameters.ContainsKey('RtspPort')
 $overrideHttpPort = $PSBoundParameters.ContainsKey('HttpPort')
 
 $argv = @('--console')
-if (-not $Config -or $overrideRtspPort) {
-    $argv += @('--rtsp', '--rtsp-port', "$RtspPort")
-}
-if (-not $Config -or $overrideHttpPort) {
-    $argv += @('--http', '--http-port', "$HttpPort")
-}
+if (-not $Config -or $overrideRtspPort) { $argv += '--rtsp' }
+if (-not $Config -or $overrideHttpPort) { $argv += '--http' }
+if ($overrideRtspPort) { $argv += @('--rtsp-port', "$RtspPort") }
+if ($overrideHttpPort) { $argv += @('--http-port', "$HttpPort") }
 $argv += @('--web-root', $web)
 
 if ($Config) {
@@ -133,12 +149,13 @@ if ($Config) {
         Write-Host "[i] $cfg 还不存在，这次用内置默认值，保存时创建。"
     }
 }
-# -Config 形态下没给 -LocalOnly 就**不传** --http-host，让 config 里的
-# web.host 决定；否则安装时选的"仅本机"会被这里的 0.0.0.0 覆盖。
+# 监听地址同理：只有显式给了 -LocalOnly 才追加 `--http-host`。以前绿色版这里
+# 无条件传 0.0.0.0，于是用户在网页上选了"仅本机"、存盘、重启，服务又对局域网
+# 敞开了 —— 而这和端口是**同一条断链**，只是后果更严重（端口错了连不上，监听
+# 范围错了是别人能连上）。配置文件不存在时 exe 的默认值本来就是 0.0.0.0，
+# 所以"首次运行不传"与旧行为完全一致。
 if ($LocalOnly) {
     $argv += @('--http-host', '127.0.0.1')
-} elseif (-not $Config) {
-    $argv += @('--http-host', '0.0.0.0')
 }
 if ($NoSub)     { $argv += '--no-sub' }
 
@@ -221,9 +238,10 @@ if ($cfgKnown) {
     }
 }
 
-# 端口和监听地址也念有效值。-Config 形态下它们以配置文件为准（脚本没有
-# 显式覆盖的话）；其他形态下脚本参数就是有效值。不这么做的话，安装时选了
-# 8554/仅本机，告示牌上却印着 554/0.0.0.0 —— 用户照着念的地址去连，连不上，
+# 端口和监听地址也念有效值。它们以配置文件为准（脚本没有显式覆盖的话），
+# 这条对三种形态都成立 —— 上面 argv 那段已经让配置文件成为权威了，告示牌要是
+# 还念脚本参数，屏幕上的地址和真正监听的就不是一回事。不这么做的话，装的时候
+# 选了 8554/仅本机，告示牌上却印着 554/0.0.0.0 —— 用户照着念的地址去连，连不上，
 # 而程序本身是对的。
 $effRtspPort  = $RtspPort
 $effHttpPort  = $HttpPort
@@ -235,7 +253,7 @@ if ($cfgKnown -and $j) {
     if (-not $overrideHttpPort -and $j.web -and $j.web.port) {
         $effHttpPort = [int]$j.web.port
     }
-    if (-not $LocalOnly -and $Config -and $j.web -and $j.web.host) {
+    if (-not $LocalOnly -and $j.web -and $j.web.host) {
         $effLocalOnly = ([string]$j.web.host -eq '127.0.0.1')
     }
 }

@@ -8,6 +8,25 @@
 > 所以不在这里编造条目。需要考古的话，`docs/ENGINEERING.md` 里按「轮次」
 > 记了那几轮各做了什么。
 
+## [0.3.4] — 未发布
+
+**修复：绿色版改端口无效（issue #2）**
+
+- `packaging/start.ps1` 不再无条件把 `--rtsp-port 554 --http-port 8080` 放上
+  命令行。以前只有 `-Config`（安装版）分支受保护，绿色版（`-Portable`）和
+  `%APPDATA%` 位置每次启动都被默认端口覆盖，exe 的启动回写还会把覆盖值写回
+  `config.json` —— 用户看到的是"网页上改了端口、重启，又回到 8080"。
+  现在只有调用方**显式**给了 `-RtspPort` / `-HttpPort` 才覆盖，其余情况一律
+  以配置文件为准（判据 `$PSBoundParameters`，与 ONVIF 凭据那段同一条规则）。
+- 同一条断链上的 `--http-host`：绿色版不再无条件传 `0.0.0.0`，否则网页上选
+  "仅本机"存盘后，下次启动又会对局域网敞开。
+- `--rtsp` / `--http` 两个开关的语义不变：绿色版照旧打开，安装版（`-Config`）
+  仍然以配置文件里的开关为准。
+- `scripts/verify_portable.ps1` 新增 [6] 段：删掉旧配置让 exe 重建默认值、
+  把 `web.port` / `web.host` 改成一个**与命令行不同**的值、不带端口参数启动，
+  断言 (a) 配置里的端口真的在监听、(b) 8080 上没有服务、(c) 跑完后
+  `config.json` 里的端口和监听地址没有被改写。
+
 ## [0.3.3] — 2026-11-27
 
 **修复服务 worker 的控制台窗口**
@@ -215,6 +234,7 @@
 - 源码采用 **MIT**，随包分发的二进制因链接 GPL 版 x264 而按 **GPL-3.0-or-later**
   分发。详见 [README](README.md#许可证)
 
+[0.3.4]: https://github.com/Antruly/Desk2ONVIF/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Antruly/Desk2ONVIF/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Antruly/Desk2ONVIF/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Antruly/Desk2ONVIF/releases/tag/v0.3.1
