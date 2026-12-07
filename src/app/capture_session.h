@@ -73,6 +73,9 @@ struct SessionOptions {
   std::string preset = "ultrafast";
   std::string tune = "zerolatency";
   std::string profile = "main";
+  /// 编码后端，透传给 `EncoderConfig::encoder`（见那儿的「硬件编码」说明）：
+  /// `auto` / `libx264` / `nvenc` / `qsv` / `amf` / `mf`。默认 `auto` = 软编。
+  std::string encoder = "auto";
 
   /// 主码流的高度上限。**0 = 用桌面原生尺寸**（不缩放）。
   ///

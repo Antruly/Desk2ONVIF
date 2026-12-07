@@ -10,6 +10,23 @@
 
 ## [0.3.4] — 未发布
 
+**新增：可选硬件编码（issue #1）**
+
+- 新配置项 `capture.encoder`（命令行 `--encoder`）：`auto`（默认）/
+  `libx264` / `nvenc` / `qsv` / `amf` / `mf`。默认 `auto` 是**软件编码** ——
+  硬编"注册了但打不开"是常态（没有对应显卡、驱动太旧、NVENC 会话数用完），
+  自动选它的代价是"没有画面"。
+- 选了硬编而它打不开（`avcodec_find_encoder` 找不到，或 `avcodec_open2` 失败）
+  时**回退 libx264 并 WARN**，不会让整台摄像机上不了线；日志里说明回退原因。
+- 像素格式按编码器挑（qsv / mf 只吃 NV12，nvenc / amf 也收），走
+  `avcodec_get_supported_config`（FFmpeg 7 移除了 `AVCodec::pix_fmts`）。
+- x264 私有的 `preset` / `tune` / `x264-params` / `thread_type` 只在 libx264
+  上设置 —— 硬编有自己的选项集，同名 key 设了只会静默失败。
+- Web 控制台通道详情页（通道 1）新增「编码器」下拉；`--selfcheck` 的
+  「硬件 H.264 编码器」一行现在会给出对应的 `capture.encoder` 取值，并说明
+  "注册了不代表能用"。
+- **暂不支持**按通道单独选编码器（`channels.items[]` 没有这个字段）。
+
 **修复：绿色版改端口无效（issue #2）**
 
 - `packaging/start.ps1` 不再无条件把 `--rtsp-port 554 --http-port 8080` 放上

@@ -45,6 +45,18 @@ struct CaptureConfig {
   std::string tune = "zerolatency";
   std::string profile = "main";
 
+  /// 编码后端：`auto` / `libx264` / `nvenc` / `qsv` / `amf` / `mf`。
+  ///
+  /// 默认 `auto` = **软件编码**。硬编在真实机器上"注册了但打不开"是常态
+  /// （没有对应显卡、驱动太旧、NVENC 会话数用完），而开编码器失败发生在采集
+  /// 管线深处，症状是"没有画面"。所以「自动」的含义不是"能硬就硬"，而是
+  /// "默认走一定能开的那条路"；要硬编得明确选。
+  ///
+  /// 明确选了硬编而它打不开时**回退 libx264** 并 WARN —— 一个打不开的编码器
+  /// 不该让整台摄像机上不了线。`--selfcheck` 那行「硬件 H.264 编码器」
+  /// 是上机前先看有没有的那条路。
+  std::string encoder = "auto";
+
   /// 画质档位：`high` / `balanced` / `smooth` / `verylow` / `custom`。
   ///
   /// **它不是一份独立的设置，而是一个"预设展开器"**：只要它不是 `custom`，
@@ -471,6 +483,13 @@ struct AppConfig {
 
 /// `%APPDATA%\Desk2ONVIF\config.json`；%APPDATA% 取不到时退到 exe 同级。
 std::string default_config_path();
+
+/// `capture.encoder` 认识的后端名：`auto` / `libx264` / `nvenc` / `qsv` / `amf` / `mf`。
+///
+/// **判定放在配置层**，因为 `validate_config` 要在这里把打错的名字报出来；
+/// 编码器层那个「名字 → FFmpeg 编码器」的翻译是另一件事
+/// （`codec_name_for_encoder`，见 `encoder/video_encoder.h`）。
+bool is_known_encoder(std::string const& encoder);
 
 /// 读配置。**文件不存在不算错误** —— 返回 true 且 out 保持默认值，
 /// created 置 false。真正的读取/解析失败才返回 false 并填 err。

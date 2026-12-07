@@ -565,6 +565,7 @@ void sync_options_to_config(SessionOptions const& o, AppConfig& c) {
   c.capture.preset = o.preset;
   c.capture.tune = o.tune;
   c.capture.profile = o.profile;
+  c.capture.encoder = o.encoder;
   c.capture.max_height = o.max_height;
   // 水印与自适应整段回写：它们**只能**从配置来（外加几个开关），所以
   // `--no-osd` 之后 `GET /api/config` 必须显示 `enabled: false` —— 否则网页上
@@ -634,6 +635,7 @@ void apply_config_to_options(AppConfig const& c, SessionOptions& o) {
   o.preset = c.capture.preset;
   o.tune = c.capture.tune;
   o.profile = c.capture.profile;
+  o.encoder = c.capture.encoder;
   o.max_height = c.capture.max_height;
   o.osd = c.osd;
   o.adaptive = c.adaptive;
@@ -1048,6 +1050,9 @@ CaptureSession::RunResult CaptureSession::run(SessionOptions& opt,
   ec.preset = opt.preset;
   ec.tune = opt.tune;
   ec.profile = opt.profile;
+  // 编码后端。主/子两路**同一个后端**（子码流是从 `ec` 拷过去的 `sc`），
+  // 但子码流那边要把线程数单独封顶 —— 那是线程的事，与后端无关。
+  ec.encoder = opt.encoder;
   // SPS/PPS 进 extradata：MP4 的 avcC 要用，RTSP 的 SDP
   // （sprop-parameter-sets）也要用。两个下游都靠它。
   ec.global_header = true;

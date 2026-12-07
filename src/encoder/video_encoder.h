@@ -2,7 +2,7 @@
 
 /**
  * @file src/encoder/video_encoder.h
- * @brief H.264 编码。
+ * @brief H.264 编码（软编 libx264 / 硬编 nvenc·qsv·amf·mf）。
  *
  * 参数是按"给 NVR 看的实时流"选的，不是按"压得越小越好"选的：
  *
@@ -15,6 +15,20 @@
  *
  * 输出格式是 Annex-B（x264 的原生输出），SPS/PPS 走 extradata —— Phase 2 的
  * SDP 里那个 sprop-parameter-sets 就是从这里取的。
+ *
+ * ## 硬件编码（issue #1）
+ *
+ * `EncoderConfig::encoder` 选后端。**默认 `auto`：先试 libx264** ——
+ * 软件编码器在每个平台上都真的存在，而硬件编码"注册了但打不开"是常态
+ * （没有对应 GPU、驱动太旧、DLL 缺依赖）。自动选硬编的话，一台没有 NVENC 的
+ * 机器会在第一次开编码器时失败，而失败点在采集管线深处，用户看到的是
+ * "没有画面"。所以 auto 的语义是"软编，除非用户明确要硬编"。
+ *
+ * 显式给了硬编后端而它打不开时，**仍然回退 libx264** 并在 `open() 的 err/日志`
+ * 里说清楚 —— 一个打不开的编码器不该让整台摄像机上不了线。
+ *
+ * 像素格式按编码器挑：qsv / mf 只吃 NV12，nvenc / amf 两种都行；选不出来时
+ * 退回 YUV420P 让 `avcodec_open2` 自己拒绝（那句错误比猜一个更可信）。
  */
 
 #include <cstdint>
@@ -46,8 +60,25 @@ struct EncoderConfig {
   int threads = 0;
   bool global_header = true;    ///< SPS/PPS 放 extradata（MP4 需要）；RTSP 另有安排
 
+  /// 编码后端：`auto` / `libx264` / `nvenc` / `qsv` / `amf` / `mf`。
+  ///
+  /// `auto` = 软编。理由见文件头「硬件编码」那段：硬编"注册了但打不开"是常态，
+  /// 而打开失败发生在采集管线深处，症状是"没有画面"。
+  ///
+  /// 其余四个是**明确要求**：打不开时回退 libx264 并说清楚（不会静默跑软编而
+  /// 让人以为在用 GPU）。
+  std::string encoder = "auto";
+
   int gop_size() const { return fps > 0 && gop_seconds > 0 ? fps * gop_seconds : 0; }
 };
+
+/// 把配置里的后端名翻译成 FFmpeg 的编码器名（`libx264` → `h264_nvenc` …）。
+/// `auto` / 空串返回 `libx264`。**不做可用性检查** —— 那是 `open()` 的事。
+///
+/// 「哪些名字算认识」的判定在配置层（`d2o::is_known_encoder`，见
+/// `common/config.h`）—— 那里要在 `validate_config` 里把打错的名字报出来，
+/// 而配置层不该反过来依赖编码器层。
+char const* codec_name_for_encoder(std::string const& encoder);
 
 /// 编码产出的一个包。回调返回后包即失效，要用就得自己拷走/写出。
 using PacketSink = std::function<void(AVPacket& pkt)>;
@@ -86,6 +117,16 @@ class X264Encoder {
   /// 除了"把参数拷走"之外不要拿它做别的 —— 编码器的状态归本类管。
   AVCodecContext const* codec_context() const { return ctx_; }
 
+  /// 实际打开的编码器名（`libx264` / `h264_nvenc` …）。
+  ///
+  /// **不是配置里那个名字** —— 硬编找不到/打不开时会回退 libx264，这里报的是
+  /// 真的在用的那个。日志、`--selfcheck` 和"到底吃的是 CPU 还是 GPU"都应该
+  /// 以它为准。
+  std::string const& codec_name() const { return codec_name_; }
+
+  /// 配置要了硬编、实际却回退到了软编。
+  bool fell_back_to_software() const { return fell_back_; }
+
   /// Annex-B 形式的 SPS/PPS（取自 libx264 的 extradata）。Phase 2 的 SDP 要用。
   std::vector<std::uint8_t> const& extradata() const { return extradata_; }
 
@@ -109,6 +150,12 @@ class X264Encoder {
   int src_w_ = 0;
   int src_h_ = 0;
   bool have_converted_ = false;  ///< frame_ 里是否已经有有效的 YUV
+  /// 实际在用的编码器名（`codec_name_for_encoder` 的结果，或回退后的 libx264）。
+  std::string codec_name_ = "libx264";
+  /// 配置要了硬编、实际回退了软编。日志已经说过一次，这里留着给调用方判断
+  /// （比如 ONVIF 的 `GetVideoEncoderConfigurations` 不该报一个假的 `H264` 编码
+  /// 器名，或者状态页要显示"当前：软件编码"）。
+  bool fell_back_ = false;
   EncoderConfig cfg_{};
   std::vector<std::uint8_t> extradata_;
   std::uint64_t packets_out_ = 0;

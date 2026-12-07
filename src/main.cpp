@@ -249,16 +249,31 @@ void check_ffmpeg() {
     bad("libx264 编码器", "没找到 —— 需要带 libx264 的构建（gyan.dev 的 full_build）");
   }
 
-  // 硬件编码是后续可选项，本阶段只报告，不算失败。
+  // 硬件编码是**可选项**，本阶段只报告，不算失败。但报告要**可操作**：
+  // 光列名字回答不了"我该不该开" —— 开着它能不能真的出流，只有 open 一次
+  // 才知道。所以这里把"怎么用"一并写出来，并指向配置项的名字。
   char const* hw[] = {"h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"};
+  char const* hw_cfg[] = {"nvenc", "qsv", "amf", "mf"};
   std::string found;
-  for (char const* name : hw) {
-    if (avcodec_find_encoder_by_name(name)) {
-      if (!found.empty()) found += ", ";
-      found += name;
+  std::string how;
+  for (int i = 0; i < 4; ++i) {
+    if (avcodec_find_encoder_by_name(hw[i])) {
+      if (!found.empty()) {
+        found += ", ";
+        how += " / ";
+      }
+      found += hw[i];
+      how += hw_cfg[i];
     }
   }
-  note("硬件 H.264 编码器", found.empty() ? "(无，只用 libx264)" : found);
+  if (found.empty()) {
+    note("硬件 H.264 编码器", "(无，只用 libx264)");
+  } else {
+    note("硬件 H.264 编码器", found + "  →  capture.encoder = " + how);
+    // 注册不等于能用：没有对应显卡时 `avcodec_open2` 会失败。这句话要说，
+    // 否则看到这一行的人会以为"已经开着了"。
+    note("  说明", "注册了不代表能用（要看显卡/驱动）；选了打不开会自动回退 libx264");
+  }
 
   // configure 行里有 --enable-libx264 之类的开关，出问题时这一行最有用。
   // 它有一两千字符，所以只在最后打印一次，不参与判定。
@@ -701,6 +716,10 @@ void print_usage() {
       "                         采集永远按桌面原生尺寸走 —— 采集时就缩放会让\n"
       "                         鼠标指针的位置整体偏掉\n"
       "  --profile <名>         baseline | main | high（默认 main）\n"
+      "  --encoder <后端>       auto | libx264 | nvenc | qsv | amf | mf\n"
+      "                         auto（默认）= 软件编码 libx264。硬件编码要明确\n"
+      "                         选：没有对应显卡/驱动时自动选它会变成「没有画面」。\n"
+      "                         选了硬编而打不开会回退 libx264 并 WARN。\n"
       "  --preset <名>          x264 preset（默认 ultrafast，即「最快」）\n"
       "  --tune <名>            x264 tune（默认 zerolatency，即「零延迟」）。**不要\n"
       "                         改成 film/animation 这类**：它们会开 B 帧和前瞻，\n"
@@ -2477,6 +2496,17 @@ int cmd_run(ParsedArgs const& args, RunForm form, std::wstring const& raw_cmdlin
   }
 
   opt.profile = args.value("--profile", cfg.capture.profile);
+  // 编码后端。命令行**照旧能推翻配置**，与 --preset / --tune / --profile 同一条
+  // 规则；打错的名字在这里当场报错（而不是像配置层那样夹成 auto —— 手敲的
+  // 参数和写在文件里的值，报错方式不一样：前者应该直接退)。
+  opt.encoder = args.value("--encoder", cfg.capture.encoder);
+  if (!d2o::is_known_encoder(opt.encoder)) {
+    std::fprintf(stderr,
+                 "--encoder 只能是 auto / libx264 / nvenc / qsv / amf / mf，"
+                 "收到的是「%s」。\n",
+                 opt.encoder.c_str());
+    return 2;
+  }
   opt.preset = args.value("--preset", cfg.capture.preset);
   // tune 以前只存在于配置结构和 SessionOptions 里，**没有任何地方把它读进来**
   // —— 配置文件里写 tune 是一句空话（实际用的是 SessionOptions 的默认值），

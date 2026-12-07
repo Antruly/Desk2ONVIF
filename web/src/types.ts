@@ -337,6 +337,17 @@ export interface CaptureConfig {
   tune: string
   profile: string
   /**
+   * 编码后端：`auto` / `libx264` / `nvenc` / `qsv` / `amf` / `mf`。
+   *
+   * `auto`（默认）= **软件编码**。硬编在真实机器上"注册了但打不开"是常态
+   * （没有对应显卡、驱动太旧、NVENC 会话数用完），而打开失败发生在采集管线
+   * 深处，症状是"没有画面" —— 所以「自动」的意思不是"能硬就硬"。
+   *
+   * 明确选了硬编而打不开时会**回退 libx264** 并 WARN，不会静默跑软编。
+   * 改这一项要重开管线（和 fps / 码率同一档）。
+   */
+  encoder: string
+  /**
    * 画质档位的 key：`high` / `balanced` / `smooth` / `verylow` / `custom`。
    *
    * **它不是"另一份 fps/码率"，而是上面那几个值的来源标签。** 后端在

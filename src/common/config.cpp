@@ -130,6 +130,11 @@ std::string suggest_lower_quality(AppConfig const& c) {
   return tiers[idx + 1].key;
 }
 
+bool is_known_encoder(std::string const& encoder) {
+  return encoder == "auto" || encoder == "libx264" || encoder == "nvenc" ||
+         encoder == "qsv" || encoder == "amf" || encoder == "mf";
+}
+
 std::string default_config_path() {
   char const* appdata = std::getenv("APPDATA");
   if (appdata != nullptr && *appdata != '\0') {
@@ -334,6 +339,16 @@ bool validate_config(AppConfig& c, std::vector<std::string>& notes) {
     notes.push_back("capture.source 不认识「" + c.capture.source +
                     "」，已改成 display（可选：display / webcam）");
     c.capture.source = "display";
+    changed = true;
+  }
+  // 编码后端。**打错的名字要当场说**，理由同 quality：安静地当 auto 的话，
+  // 用户以为开了 GPU 编码、实际在吃 CPU，而这正是"改了没反应"最难查的那类。
+  // 认识的集合只有这六个（`is_known_encoder` 与编码器那边的表是同一份判定）。
+  if (!is_known_encoder(c.capture.encoder)) {
+    notes.push_back("capture.encoder 不认识「" + c.capture.encoder +
+                    "」，已改成 auto（可选：auto / libx264 / nvenc / qsv / "
+                    "amf / mf）");
+    c.capture.encoder = "auto";
     changed = true;
   }
   clamp("adaptive.min_fps", c.adaptive.min_fps, 1, 60);
@@ -771,6 +786,7 @@ std::string config_to_json(AppConfig const& c, bool redact_secrets) {
       {"preset", c.capture.preset},
       {"tune", c.capture.tune},
       {"profile", c.capture.profile},
+      {"encoder", c.capture.encoder},
       {"quality", c.capture.quality},
       {"max_height", c.capture.max_height},
       {"latency", c.capture.latency},
@@ -898,6 +914,7 @@ bool config_from_json(std::string const& text, AppConfig& out, std::string& err)
       take(s, "preset", out.capture.preset);
       take(s, "tune", out.capture.tune);
       take(s, "profile", out.capture.profile);
+      take(s, "encoder", out.capture.encoder);
       take(s, "quality", out.capture.quality);
       take(s, "max_height", out.capture.max_height);
       take(s, "latency", out.capture.latency);

@@ -15,7 +15,7 @@
 Desk2ONVIF 把本机桌面模拟成一台标准 ONVIF 摄像机：海康、大华、Milestone
 XProtect、Pelco 等 NVR 能像发现普通 IP 摄像机一样**自动发现它**
 （WS-Discovery），把它作为 IP 通道加进来，然后拉取 H.264 码流 ——
-**不需要任何硬件编码器**。
+**不需要任何硬件编码器**（软件编码是默认；有独显的话可以选择让它来编，见下）。
 
 典型用场：收银机 / 柜员终端 / SCADA 画面 / 考试监考 / 工控屏的集中录像，
 这些场景下 NVR 需要的是「把这块屏幕录下来」，而不是再装一台摄像机对着它拍。
@@ -63,6 +63,11 @@ XProtect、Pelco 等 NVR 能像发现普通 IP 摄像机一样**自动发现它*
 
 - H.264（libx264），**主码流 + 子码流两路独立编码器** —— 同一张 BGRA 进去、
   各自缩放到自己的目标尺寸，不是「编一次再抽帧」也不是「编一次再解码」
+- **可选硬件编码**：`capture.encoder` / `--encoder` 选 `nvenc`（NVIDIA）/
+  `qsv`（Intel）/ `amf`（AMD）/ `mf`（Media Foundation）。默认 `auto` =
+  软件编码 —— 硬编"注册了但打不开"是常态（没对应显卡、驱动太旧），自动选它
+  的代价是"没有画面"。选了硬编而打不开会**回退 libx264 并 WARN**。
+  上机前用 `desk2onvif --selfcheck` 看这台机器上有没有
 - RTSP 推流（Live555），默认 `rtsp://<本机IP>:554/live`（**Digest 鉴权默认开**，
   凭据 = ONVIF 那一对），子码流 `/live_sub`
 - **音频**：WASAPI 采集本机声音，AAC 编码，与视频同一路 RTSP 输出
@@ -423,7 +428,8 @@ web 服务原型是**一天之内**做出来的，之后在此基础上迭代了
 **Desk2ONVIF** turns a Windows desktop into a standard **ONVIF Profile S**
 network camera. Hikvision, Dahua, Milestone XProtect, Pelco and other NVRs
 discover it over WS-Discovery, add it as an IP channel, and pull H.264 over
-RTSP — no hardware encoder needed.
+RTSP — no hardware encoder needed (software encoding is the default; an
+optional NVENC / QSV / AMF / Media Foundation backend is available).
 
 **Download:** [latest release](https://github.com/Antruly/Desk2ONVIF/releases/latest)
 — `Desk2ONVIF_Setup_<version>.exe` (installer, no UAC prompt) or
